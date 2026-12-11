@@ -72,10 +72,10 @@ runs:
         sudo chmod 400 /etc/nix/ssh_id{,-cert.pub}
 
     - name: install nix
-      uses: determinateSystems/nix-installer-action@main
+      uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
       with:
         # Putting build-dir in /nix is a workaround for https://github.com/wimpysworld/nothing-but-nix/issues/18
-        extra-conf: |
+        extra_nix_config: |
           accept-flake-config = true
           ${{ runner.os == 'Linux' && 'auto-allocate-uids = true' || '' }}
           build-dir = /nix/build
