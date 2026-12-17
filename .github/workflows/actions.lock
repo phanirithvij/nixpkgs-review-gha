@@ -14,6 +14,13 @@ workflows:
         - 'ryanccn/attic-action@dc99f5eb1d5c0495aa26f7b56337b30011fa153e'
         - 'srz-zumix/post-run-action@42756f7452b9439d0365b7e087b2c364f54209c6'
         - 'wimpysworld/nothing-but-nix@baf7355748bb5651f08b839669d6bb39051b2874'
+    '.github/workflows/npb.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
+        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        - 'cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24'
+        - 'srz-zumix/post-run-action@42756f7452b9439d0365b7e087b2c364f54209c6'
+        - 'wimpysworld/nothing-but-nix@baf7355748bb5651f08b839669d6bb39051b2874'
     '.github/workflows/review.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
