@@ -87,6 +87,62 @@ can_apply_pr_to_base() {
 		GIT_INDEX_FILE="$tmpidx" git_clean "$repo" apply --cached --check 2>/dev/null
 }
 
+format_report() {
+	awk '
+	BEGIN { state = 0 }
+	state == 0 && /^## \[`npb`\]/ {
+		sub(/^## /, "#### ")
+		print $0
+		print ""
+		print "<details><summary>Expand this for more info</summary>"
+		print ""
+		print "<p><p/>"
+		print "To reproduce this, run:"
+		print ""
+		print "<p><p/>"
+		print ""
+		state = 1
+		next
+	}
+	state == 1 {
+		if ($0 ~ /^<details><summary>Expand this for a reproducible command/) {
+			in_multi = 1
+			next
+		}
+		if (in_multi && $0 == "</details>") {
+			in_multi = 0
+			next
+		}
+		if ($0 == "<details><summary>Expand this for a legend of all symbols below.</summary>") {
+			state = 2
+			skip_blank = 1
+			next
+		}
+		if (!seen_repro && $0 == "") next
+		seen_repro = 1
+		print $0
+		next
+	}
+	state == 2 {
+		if (skip_blank && $0 == "") {
+			skip_blank = 0
+			next
+		}
+		skip_blank = 0
+		print $0
+		if ($0 == "</details>") {
+			state = 3
+		}
+		next
+	}
+	{ print $0 }
+	'
+}
+
+run_npb() {
+	npb "$@" | format_report
+}
+
 main() {
 	local upstream="https://github.com/NixOS/nixpkgs.git"
 	local channel=""
@@ -173,13 +229,13 @@ main() {
 	fi
 
 	if [ "$no_channel" -eq 1 ]; then
-		npb --pr "$pr" "${npb_args[@]}"
+		run_npb --pr "$pr" "${npb_args[@]}"
 		return
 	fi
 
 	if ! has_npb_13; then
 		echo "warning: npb < 1.3.0 does not support --base with --pr; running npb --pr $pr" >&2
-		npb --pr "$pr" "${npb_args[@]}"
+		run_npb --pr "$pr" "${npb_args[@]}"
 		return
 	fi
 
@@ -200,7 +256,7 @@ main() {
 		echo "No PR merge ref available (closed/merged/conflicted); running npb --pr $pr" >&2
 		eval "$cleanup_cmd"
 		trap - EXIT
-		npb --pr "$pr" "${npb_args[@]}"
+		run_npb --pr "$pr" "${npb_args[@]}"
 		return
 	fi
 
@@ -236,7 +292,7 @@ main() {
 			echo "Using $ch ($base) as --base for PR #$pr" >&2
 			eval "$cleanup_cmd"
 			trap - EXIT
-			npb --base "$base" --pr "$pr" "${npb_args[@]}"
+			run_npb --base "$base" --pr "$pr" "${npb_args[@]}"
 			return
 		fi
 		echo "PR #$pr conflicts with $ch ($base)" >&2
@@ -245,7 +301,7 @@ main() {
 	echo "All candidate channels conflicted; falling back to npb --pr $pr" >&2
 	eval "$cleanup_cmd"
 	trap - EXIT
-	npb --pr "$pr" "${npb_args[@]}"
+	run_npb --pr "$pr" "${npb_args[@]}"
 }
 
 # Support both direct execution (via nix shell shebang) and `curl ... | bash -s -- ...`.
@@ -258,7 +314,7 @@ if ! has_npb_13 ||
 	tmp_script=$(mktemp --suffix=.sh)
 	{
 		echo "set -euo pipefail"
-		declare -f usage git_clean has_npb_13 infer_channels can_apply_pr_to_base main
+		declare -f usage git_clean has_npb_13 infer_channels can_apply_pr_to_base format_report run_npb main
 		echo 'main "$@"'
 	} >"$tmp_script"
 	args_quoted=""
