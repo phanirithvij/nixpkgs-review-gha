@@ -223,17 +223,103 @@ jobs:
           logs_url="https://github.com/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}"
 
           files=(report_*.md)
-          : > report_body.md
-          first=1
-          for f in "${files[@]}"; do
-            if [ "$first" -eq 0 ]; then
-              printf '\n---\n\n' >> report_body.md
-            fi
-            first=0
-            cat "$f" >> report_body.md
-          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            {
+              printf '## :x: `npb` result for [#%s](https://github.com/NixOS/nixpkgs/pull/%s)\n\n' "$pr" "$pr"
+              printf 'Logs: %s\n\n' "$logs_url"
+              printf 'No `npb` report artifacts were produced (job status: `%s`).\n' "$REVIEW_RESULT"
+            } > report.md
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
-          if [ "${#files[@]}" -gt 0 ] && [ "$REVIEW_RESULT" = "success" ] && ! grep -qE '→ (❌|🚫)' report_body.md; then
+          python3 - <<'PY' > report_merged.md
+          import glob, re
+
+          def parse_report(path):
+              text = open(path, encoding="utf-8").read()
+              m_hdr = re.match(r"^(#### \[`npb`\]\([^\n]+)\n", text)
+              hdr = m_hdr.group(1) if m_hdr else ""
+              m_det = re.search(
+                  r"<details><summary>Expand this for more info</summary>\s*(.*?)\s*</details>\s*(### `.*)",
+                  text,
+                  re.S,
+              )
+              if not m_det:
+                  return hdr, "", "", text.strip()
+              info, body = m_det.group(1), m_det.group(2).strip()
+              m_leg = re.search(r"(\n- ✅ = .*)$", info, re.S)
+              if m_leg:
+                  repro = info[: m_leg.start()].strip()
+                  legend = m_leg.group(1).strip()
+              else:
+                  repro, legend = info.strip(), ""
+              repro = re.sub(r"^(?:<p><p/>\s*|To reproduce this, run:\s*)+", "", repro).strip()
+              return hdr, repro, legend, body
+
+          parsed = [parse_report(p) for p in sorted(glob.glob("report_*.md"))]
+
+          groups = {}
+          order = []
+          legend_final = ""
+          for hdr, repro, legend, body in parsed:
+              if legend and not legend_final:
+                  legend_final = legend
+              m_sys = re.search(r" -s (\S+)", repro)
+              sys_name = m_sys.group(1) if m_sys else ""
+              norm = re.sub(r" -s \S+", " -s __SYS__", repro, count=1) if m_sys else repro
+              key = (hdr, norm)
+              if key not in groups:
+                  groups[key] = {"hdr": hdr, "repro": repro, "systems": []}
+                  order.append(key)
+              if sys_name and sys_name not in groups[key]["systems"]:
+                  groups[key]["systems"].append(sys_name)
+
+          out = []
+          for key in order:
+              g = groups[key]
+              if len(order) == 1:
+                  out.append(g["hdr"])
+              else:
+                  syss = ", ".join(f"`{s}`" for s in g["systems"])
+                  out.append(f"{g['hdr']} ({syss})" if syss else g["hdr"])
+          out.append("")
+
+          repros = []
+          for key in order:
+              g = groups[key]
+              cmd = g["repro"]
+              if g["systems"]:
+                  flags = " ".join(f"-s {s}" for s in g["systems"])
+                  cmd = re.sub(r" -s \S+", f" {flags}", cmd, count=1)
+              if cmd:
+                  repros.append(cmd)
+
+          if repros or legend_final:
+              out.append("<details><summary>Expand this for more info</summary>")
+              out.append("")
+              if repros:
+                  out.append("<p><p/>")
+                  out.append("To reproduce this, run:")
+                  out.append("")
+                  out.append("<p><p/>")
+                  out.append("")
+                  out.extend(repros)
+                  out.append("")
+              if legend_final:
+                  out.append(legend_final)
+              out.append("</details>")
+              out.append("")
+
+          for _, _, _, body in parsed:
+              out.append("---")
+              out.append(body)
+              out.append("")
+
+          print("\n".join(out).rstrip() + "\n", end="")
+          PY
+
+          if [ "$REVIEW_RESULT" = "success" ] && ! grep -qE '→ (❌|🚫)' report_merged.md; then
             icon=":white_check_mark:"
           else
             icon=":x:"
@@ -242,18 +328,10 @@ jobs:
           {
             printf '## %s `npb` result for [#%s](https://github.com/NixOS/nixpkgs/pull/%s)\n\n' "$icon" "$pr" "$pr"
             printf 'Logs: %s\n\n' "$logs_url"
-            if [ "${#files[@]}" -eq 0 ]; then
-              printf 'No `npb` report artifacts were produced (job status: `%s`).\n' "$REVIEW_RESULT"
-            else
-              cat report_body.md
-            fi
+            cat report_merged.md
           } > report.md
 
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "${#files[@]}" -eq 0 ]; then
-            exit 1
-          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
