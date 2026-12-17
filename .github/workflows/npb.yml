@@ -125,7 +125,6 @@ jobs:
         with:
           repository: NixOS/nixpkgs
           path: nixpkgs
-          fetch-depth: 0
           persist-credentials: false
 
       - name: run npb
@@ -156,7 +155,7 @@ jobs:
           fi
           if [ -n "$BASE" ]; then
             git -C nixpkgs cat-file -e "$BASE^{commit}" 2>/dev/null \
-              || git -C nixpkgs fetch -q origin "$BASE"
+              || git -C nixpkgs fetch -q --depth=1 origin "$BASE"
             args+=(--base "$BASE")
           fi
           if [ -n "$EXTRA_ARGS" ]; then

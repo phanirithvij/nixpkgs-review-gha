@@ -87,6 +87,17 @@ can_apply_pr_to_base() {
 		GIT_INDEX_FILE="$tmpidx" git_clean "$repo" apply --cached --check 2>/dev/null
 }
 
+can_apply_patch_to_base() {
+	local repo="$1" base="$2" patch_file="$3"
+	local tmpidx
+	tmpidx=$(mktemp -u)
+	# shellcheck disable=SC2064
+	trap "rm -f $(printf '%q' "$tmpidx")" RETURN
+
+	GIT_INDEX_FILE="$tmpidx" git_clean "$repo" read-tree "$base" &&
+		GIT_INDEX_FILE="$tmpidx" git_clean "$repo" apply --cached --check "$patch_file" 2>/dev/null
+}
+
 format_report() {
 	awk '
 	BEGIN { state = 0 }
@@ -147,6 +158,7 @@ main() {
 	local upstream="https://github.com/NixOS/nixpkgs.git"
 	local channel=""
 	local no_channel=0
+	local explicit_base=""
 	local pr=""
 	local repo="."
 	local npb_args=()
@@ -181,18 +193,20 @@ main() {
 			;;
 		--base=*)
 			no_channel=1
+			explicit_base="${1#--base=}"
 			npb_args+=("$1")
 			shift
 			;;
-		--base | --no-merge)
+		--base)
 			no_channel=1
-			if [ "$1" = "--base" ]; then
-				npb_args+=("$1" "${2:?missing value for $1}")
-				shift 2
-			else
-				npb_args+=("$1")
-				shift
-			fi
+			explicit_base="${2:?missing value for $1}"
+			npb_args+=("$1" "$explicit_base")
+			shift 2
+			;;
+		--no-merge)
+			no_channel=1
+			npb_args+=("$1")
+			shift
 			;;
 		-s | --system | -p | --package | --overlay | --head | --patch)
 			npb_args+=("$1" "${2:?missing value for $1}")
@@ -226,6 +240,88 @@ main() {
 	if ! git_clean "$repo" rev-parse --git-dir >/dev/null 2>&1; then
 		echo "error: '$repo' is not a git repository (cd into nixpkgs or pass -C <path>)" >&2
 		exit 1
+	fi
+
+	local is_shallow
+	is_shallow=$(git_clean "$repo" rev-parse --is-shallow-repository)
+
+	if [ "$is_shallow" = "true" ]; then
+		local tmp_merge_ref="refs/npb-pr-${pr}-$$/merge"
+		local patch_file
+		patch_file=$(mktemp --suffix=.patch)
+		local repo_q merge_q patch_q
+		printf -v repo_q '%q' "$repo"
+		printf -v merge_q '%q' "$tmp_merge_ref"
+		printf -v patch_q '%q' "$patch_file"
+		local cleanup_cmd="GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -C $repo_q update-ref -d $merge_q 2>/dev/null || true; rm -f $patch_q"
+		# shellcheck disable=SC2064
+		trap "$cleanup_cmd" EXIT
+
+		if ! git_clean "$repo" fetch -q --depth=2 --force "$upstream" \
+			"refs/pull/$pr/merge:$tmp_merge_ref" 2>/dev/null; then
+			echo "No PR merge ref available (closed/merged/conflicted); running npb --pr $pr" >&2
+			run_npb --pr "$pr" "${npb_args[@]}"
+			return
+		fi
+
+		local target_sha merge_sha
+		target_sha=$(git_clean "$repo" rev-parse "${tmp_merge_ref}^1")
+		merge_sha=$(git_clean "$repo" rev-parse "$tmp_merge_ref")
+		git_clean "$repo" diff --binary --full-index "$target_sha" "$merge_sha" >"$patch_file"
+
+		if [ "$no_channel" -eq 1 ]; then
+			if [ -n "$explicit_base" ]; then
+				if [ -s "$patch_file" ]; then
+					run_npb --head "$explicit_base" --patch "$patch_file" "${npb_args[@]}"
+				else
+					run_npb --head "$explicit_base" "${npb_args[@]}"
+				fi
+			else
+				run_npb --base "$target_sha" --head "$merge_sha" "${npb_args[@]}"
+			fi
+			return
+		fi
+
+		local channels=()
+		if [ -n "$channel" ]; then
+			channels=("$channel")
+		else
+			local auth_hdr=()
+			local tok="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+			[ -n "$tok" ] && auth_hdr=(-H "Authorization: Bearer $tok")
+
+			local base_ref
+			base_ref=$(curl -fsSL "${auth_hdr[@]}" "https://api.github.com/repos/NixOS/nixpkgs/pulls/$pr" |
+				jq -r '.base.ref // "master"' 2>/dev/null || echo "master")
+			local ch
+			while IFS= read -r ch; do
+				[ -n "$ch" ] && channels+=("$ch")
+			done < <(infer_channels "$base_ref")
+		fi
+
+		local ch base
+		for ch in "${channels[@]}"; do
+			base=$(curl -fsSL "https://channels.nixos.org/$ch/git-revision" 2>/dev/null || true)
+			[ -n "$base" ] || continue
+
+			git_clean "$repo" cat-file -e "$base^{commit}" 2>/dev/null ||
+				git_clean "$repo" fetch -q --depth=1 "$upstream" "$base"
+
+			if can_apply_patch_to_base "$repo" "$base" "$patch_file"; then
+				echo "Using $ch ($base) as --base for PR #$pr" >&2
+				if [ -s "$patch_file" ]; then
+					run_npb --base "$base" --head "$base" --patch "$patch_file" "${npb_args[@]}"
+				else
+					run_npb --base "$base" --head "$base" "${npb_args[@]}"
+				fi
+				return
+			fi
+			echo "PR #$pr conflicts with $ch ($base)" >&2
+		done
+
+		echo "All candidate channels conflicted; falling back to merge target $target_sha" >&2
+		run_npb --base "$target_sha" --head "$merge_sha" "${npb_args[@]}"
+		return
 	fi
 
 	if [ "$no_channel" -eq 1 ]; then
@@ -314,7 +410,7 @@ if ! has_npb_13 ||
 	tmp_script=$(mktemp --suffix=.sh)
 	{
 		echo "set -euo pipefail"
-		declare -f usage git_clean has_npb_13 infer_channels can_apply_pr_to_base format_report run_npb main
+		declare -f usage git_clean has_npb_13 infer_channels can_apply_pr_to_base can_apply_patch_to_base format_report run_npb main
 		echo 'main "$@"'
 	} >"$tmp_script"
 	args_quoted=""
