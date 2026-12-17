@@ -164,15 +164,39 @@ jobs:
             args+=("${extra[@]}")
           fi
 
-          bash ./review/npb-pr.sh "${args[@]}" > "report_${SYSTEM}.md"
-          cat "report_${SYSTEM}.md"
+          set +e
+          bash ./review/npb-pr.sh "${args[@]}" > "report_${SYSTEM}.md" 2> >(tee "npb_${SYSTEM}.stderr" >&2)
+          npb_rc=$?
+          set -e
+          [ -s "report_${SYSTEM}.md" ] && cat "report_${SYSTEM}.md" || rm -f "report_${SYSTEM}.md"
+
+          mkdir -p "logs_${SYSTEM}"
+          while IFS= read -r drv; do
+            [ -n "$drv" ] || continue
+            name="${drv##*/}"
+            name="${name%.drv}"
+            echo "::group::nix log ${name}"
+            nix log "$drv" > "logs_${SYSTEM}/${name}.log" 2>&1 || true
+            cat "logs_${SYSTEM}/${name}.log"
+            echo "::endgroup::"
+          done < <(awk '$1 == "failed" && !seen[$2]++ { print $2 }' "npb_${SYSTEM}.stderr")
+
+          exit "$npb_rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: report_${{ matrix.system }}.md
           path: report_${{ matrix.system }}.md
-          if-no-files-found: error
+          if-no-files-found: warn
           archive: false
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: logs_${{ matrix.system }}
+          path: logs_${{ matrix.system }}/*.log
+          if-no-files-found: ignore
 
   report:
     runs-on: ubuntu-latest
@@ -188,26 +212,49 @@ jobs:
       - name: write step summary
         env:
           PR: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REVIEW_RESULT: ${{ needs.review.result }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(report_*.md)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No npb report artifacts produced for PR #$PR" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+          pr="${PR#"#"}"
+          pr="${pr//[[:space:]]/}"
+          logs_url="https://github.com/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}"
 
+          files=(report_*.md)
+          : > report_body.md
           first=1
-          : > report.md
           for f in "${files[@]}"; do
             if [ "$first" -eq 0 ]; then
-              printf '\n---\n\n' >> report.md
+              printf '\n---\n\n' >> report_body.md
             fi
             first=0
-            cat "$f" >> report.md
+            cat "$f" >> report_body.md
           done
 
+          if [ "${#files[@]}" -gt 0 ] && [ "$REVIEW_RESULT" = "success" ] && ! grep -qE '→ (❌|🚫)' report_body.md; then
+            icon=":white_check_mark:"
+          else
+            icon=":x:"
+          fi
+
+          {
+            printf '## %s `npb` result for [#%s](https://github.com/NixOS/nixpkgs/pull/%s)\n\n' "$icon" "$pr" "$pr"
+            printf 'Logs: %s\n\n' "$logs_url"
+            if [ "${#files[@]}" -eq 0 ]; then
+              printf 'No `npb` report artifacts were produced (job status: `%s`).\n' "$REVIEW_RESULT"
+            else
+              cat report_body.md
+            fi
+          } > report.md
+
           cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${#files[@]}" -eq 0 ]; then
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -216,13 +263,13 @@ jobs:
           if-no-files-found: error
           archive: false
 
-      # - name: post PR comment
-      #   if: ${{ inputs.post-result }}
-      #   env:
-      #     GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      #     PR: ${{ inputs.pr }}
-      #   run: |
-      #     set -euo pipefail
-      #     pr="${PR#"#"}"
-      #     pr="${pr//[[:space:]]/}"
-      #     gh pr -R NixOS/nixpkgs comment "$pr" -F report.md
+      - name: post PR comment
+        if: ${{ inputs.post-result }}
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          pr="${PR#"#"}"
+          pr="${pr//[[:space:]]/}"
+          gh pr -R NixOS/nixpkgs comment "$pr" -F report.md
